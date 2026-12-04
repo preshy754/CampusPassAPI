@@ -1,10 +1,26 @@
 // ==========================================
-// localStorage Keys & Safe Storage Helpers
+// Server State & Session Helpers (No localStorage)
 // ==========================================
-const USERS_KEY = "campusUsers";
-const SESSION_KEY = "currentUser";
-const EVENTS_KEY = "campusEvents";
-const PASSES_KEY = "campusPasses";
+const SESSION_KEY = "activeCampusSession";
+let serverEvents = [];
+let serverPasses = [];
+
+function getSession() {
+    try {
+        const raw = sessionStorage.getItem(SESSION_KEY);
+        return raw ? JSON.parse(raw) : null;
+    } catch {
+        return null;
+    }
+}
+
+function setSession(user) {
+    if (user) {
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(user));
+    } else {
+        sessionStorage.removeItem(SESSION_KEY);
+    }
+}
 
 function compressImageFile(file, maxWidth = 800, quality = 0.75) {
     return new Promise((resolve, reject) => {
@@ -29,61 +45,14 @@ function compressImageFile(file, maxWidth = 800, quality = 0.75) {
     });
 }
 
-async function syncStateFromServer() {
-    try {
-        const res = await fetch("/api/state");
-        if (!res.ok) return;
-        const data = await res.json();
-
-        if (Array.isArray(data.events) && data.events.length > 0) {
-            const localEvents = typeof loadEvents === "function" ? loadEvents() : [];
-            const mergedMap = new Map();
-
-            for (const ev of localEvents) mergedMap.set(ev.id, ev);
-            for (const ev of data.events) mergedMap.set(ev.id, ev);
-
-            const merged = Array.from(mergedMap.values());
-            if (typeof saveEvents === "function") {
-                saveEvents(merged);
-            }
-        }
-    } catch (err) {
-        console.warn("Could not sync with server yet:", err);
-    }
+async function fetchServerState() {
+    const res = await fetch("/api/state");
+    if (!res.ok) throw new Error("Failed to load server state.");
+    const data = await res.json();
+    serverEvents = Array.isArray(data.events) ? data.events : [];
+    serverPasses = Array.isArray(data.passes) ? data.passes : [];
 }
 
-async function postEventToServer(eventObj) {
-    try {
-        const res = await fetch("/api/events", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(eventObj),
-        });
-        if (!res.ok) return null;
-        return await res.json();
-    } catch (err) {
-        console.warn("Failed to post event to server:", err);
-        return null;
-    }
-}
-
-// Safely reads an array from localStorage so corrupted JSON never crashes the app
-function readStorageArray(key) {
-    try {
-        const raw = localStorage.getItem(key);
-        const parsed = raw ? JSON.parse(raw) : [];
-        return Array.isArray(parsed) ? parsed : [];
-    } catch {
-        return [];
-    }
-}
-
-// Serializes and writes any value to localStorage
-function writeStorage(key, value) {
-    localStorage.setItem(key, JSON.stringify(value));
-}
-
-// Escapes special HTML characters before inserting dynamic text or attributes into markup
 function escapeHtml(value) {
     return String(value ?? "")
         .replaceAll("&", "&amp;")
@@ -93,50 +62,6 @@ function escapeHtml(value) {
         .replaceAll("'", "&#39;");
 }
 
-function loadUsers() {
-    return readStorageArray(USERS_KEY);
-}
-
-function saveUsers(users) {
-    writeStorage(USERS_KEY, users);
-}
-
-// Reads the currently logged-in user session, or null if logged out
-function getSession() {
-    try {
-        const raw = localStorage.getItem(SESSION_KEY);
-        return raw ? JSON.parse(raw) : null;
-    } catch {
-        return null;
-    }
-}
-
-// Saves or clears the active user session
-function setSession(user) {
-    if (user) {
-        writeStorage(SESSION_KEY, user);
-    } else {
-        localStorage.removeItem(SESSION_KEY);
-    }
-}
-
-function loadEvents() {
-    return readStorageArray(EVENTS_KEY);
-}
-
-function saveEvents(events) {
-    writeStorage(EVENTS_KEY, events);
-}
-
-function loadPasses() {
-    return readStorageArray(PASSES_KEY);
-}
-
-function savePasses(passes) {
-    writeStorage(PASSES_KEY, passes);
-}
-
-// Formats ISO/datetime-local strings into a readable local date and time
 function formatEventDate(dateValue) {
     const parsed = new Date(dateValue);
     if (Number.isNaN(parsed.getTime())) {
@@ -168,7 +93,6 @@ const logoutBtn = document.getElementById("logout-btn");
 let qrScannerInstance = null;
 let isScannerRunning = false;
 
-// Safely stops and clears any active camera scanner session
 async function stopQrScanner() {
     if (!qrScannerInstance) {
         isScannerRunning = false;
@@ -181,30 +105,23 @@ async function stopQrScanner() {
         }
         await qrScannerInstance.clear();
     } catch {
-        // Ignore cleanup errors if camera was already stopped or denied
+        // Ignore cleanup errors
     } finally {
         isScannerRunning = false;
         qrScannerInstance = null;
         const scannerBox = document.getElementById("qr-scanner-box");
-        if (scannerBox) {
-            scannerBox.innerHTML = "";
-        }
+        if (scannerBox) scannerBox.innerHTML = "";
         const toggleBtn = document.getElementById("toggle-scanner-btn");
-        if (toggleBtn) {
-            toggleBtn.textContent = "Scan QR Code";
-        }
+        if (toggleBtn) toggleBtn.textContent = "Scan QR Code";
     }
 }
 
-// Starts live camera scanning into #qr-scanner-box and fills #verify-pass-input on match
 async function startQrScanner() {
     const verifyResult = document.getElementById("verify-result");
     const scannerBox = document.getElementById("qr-scanner-box");
     const toggleBtn = document.getElementById("toggle-scanner-btn");
 
-    if (!scannerBox) {
-        return;
-    }
+    if (!scannerBox) return;
 
     if (typeof Html5Qrcode === "undefined") {
         if (verifyResult) {
@@ -223,23 +140,15 @@ async function startQrScanner() {
             async (decodedText) => {
                 const inputEl = document.getElementById("verify-pass-input");
                 const verifyFormEl = document.getElementById("verify-pass-form");
-                if (inputEl) {
-                    inputEl.value = decodedText;
-                }
+                if (inputEl) inputEl.value = decodedText;
                 await stopQrScanner();
-                if (verifyFormEl) {
-                    verifyFormEl.requestSubmit();
-                }
+                if (verifyFormEl) verifyFormEl.requestSubmit();
             },
-            () => {
-                // Per-frame scan misses are normal while searching for a QR code
-            }
+            () => { }
         );
 
         isScannerRunning = true;
-        if (toggleBtn) {
-            toggleBtn.textContent = "Stop Camera";
-        }
+        if (toggleBtn) toggleBtn.textContent = "Stop Camera";
     } catch {
         isScannerRunning = false;
         qrScannerInstance = null;
@@ -251,25 +160,21 @@ async function startQrScanner() {
 }
 
 // ==========================================
-// Authentication & Session Listeners
+// Authentication & Session Listeners (Server-Backed)
 // ==========================================
-
-// Switch to the login form
 showLoginBtn.addEventListener("click", () => {
     signupForm.hidden = true;
     loginForm.hidden = false;
     statusMessage.textContent = "";
 });
 
-// Switch to the sign-up form
 showSignupBtn.addEventListener("click", () => {
     loginForm.hidden = true;
     signupForm.hidden = false;
     statusMessage.textContent = "";
 });
 
-// Register a new student or organizer account
-signupForm.addEventListener("submit", (event) => {
+signupForm.addEventListener("submit", async (event) => {
     event.preventDefault();
 
     const fullName = document.getElementById("signup-name").value.trim();
@@ -278,67 +183,50 @@ signupForm.addEventListener("submit", (event) => {
     const password = document.getElementById("signup-password").value;
     const role = document.getElementById("signup-role").value;
 
-    if (password.length < 6) {
-        statusMessage.textContent = "Password must be at least 6 characters.";
+    const res = await fetch("/api/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fullName, matric, email, password, role })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        statusMessage.textContent = data.message || "Sign up failed.";
         return;
     }
 
-    const users = loadUsers();
-    const alreadyExists = users.some(
-        (u) => u.email === email || String(u.matric || "").toUpperCase() === matric
-    );
-
-    if (alreadyExists) {
-        statusMessage.textContent = "An account with this email or matric number already exists.";
-        return;
-    }
-
-    const newUser = {
-        id: "USR-" + Date.now(),
-        fullName,
-        matric,
-        email,
-        password,
-        role
-    };
-
-    users.push(newUser);
-    saveUsers(users);
-    setSession(newUser);
+    setSession(data);
     signupForm.reset();
-    renderSession();
+    await renderSession();
 });
 
-// Authenticate an existing user by email or matric number + password
-loginForm.addEventListener("submit", (event) => {
+loginForm.addEventListener("submit", async (event) => {
     event.preventDefault();
 
-    const identifier = document.getElementById("login-identifier").value.trim().toLowerCase();
+    const identifier = document.getElementById("login-identifier").value.trim();
     const password = document.getElementById("login-password").value;
 
-    const users = loadUsers();
-    const matchedUser = users.find(
-        (u) =>
-            (String(u.email || "").toLowerCase() === identifier ||
-                String(u.matric || "").toLowerCase() === identifier) &&
-            u.password === password
-    );
+    const res = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identifier, password })
+    });
 
-    if (!matchedUser) {
+    if (!res.ok) {
         statusMessage.textContent = "Invalid email/matric number or password.";
         return;
     }
 
-    setSession(matchedUser);
+    const user = await res.json();
+    setSession(user);
     loginForm.reset();
-    renderSession();
+    await renderSession();
 });
 
-// Log out, release any active camera, and return to the auth screen
 logoutBtn.addEventListener("click", async () => {
     await stopQrScanner();
     setSession(null);
-    renderSession();
+    await renderSession();
     statusMessage.textContent = "You have been logged out.";
 });
 
@@ -353,10 +241,10 @@ async function renderRoleDashboard(session) {
         return;
     }
 
+    await fetchServerState();
+
     if (session.role === "organizer") {
-        const events = loadEvents();
-        const passes = loadPasses();
-        const myEvents = events.filter((ev) => ev.organizerId === session.id);
+        const myEvents = serverEvents.filter((ev) => ev.organizerId === session.id);
 
         roleDashboard.innerHTML = `
       <h2>Organizer Workspace</h2>
@@ -394,7 +282,7 @@ async function renderRoleDashboard(session) {
                 ? "<li>No events published yet.</li>"
                 : myEvents
                     .map((ev) => {
-                        const eventPasses = passes.filter((p) => p.eventId === ev.id);
+                        const eventPasses = serverPasses.filter((p) => p.eventId === ev.id);
                         const checkedInPasses = eventPasses.filter((p) => p.checkedIn);
                         const attendeesText = checkedInPasses
                             .map((p) => `${escapeHtml(p.studentName)} (${escapeHtml(p.matric)})`)
@@ -447,10 +335,7 @@ async function renderRoleDashboard(session) {
       <div id="verify-result"></div>
     `;
     } else {
-        // Student view: available events & claimed QR passes
-        const events = loadEvents();
-        const passes = loadPasses();
-        const myPasses = passes.filter((p) => p.studentId === session.id);
+        const myPasses = serverPasses.filter((p) => p.studentId === session.id);
 
         roleDashboard.innerHTML = `
       <h2>Student Pass Hub</h2>
@@ -458,12 +343,12 @@ async function renderRoleDashboard(session) {
 
       <h3>Available Events</h3>
       <ul id="student-events-list">
-        ${events.length === 0
+        ${serverEvents.length === 0
                 ? "<li>No campus events available yet.</li>"
-                : events
+                : serverEvents
                     .map((ev) => {
                         const capacity = Number(ev.capacity) || 0;
-                        const eventPasses = passes.filter((p) => p.eventId === ev.id);
+                        const eventPasses = serverPasses.filter((p) => p.eventId === ev.id);
                         const existingPass = eventPasses.find((p) => p.studentId === session.id);
                         const remaining = Math.max(0, capacity - eventPasses.length);
 
@@ -508,7 +393,6 @@ async function renderRoleDashboard(session) {
       </ul>
     `;
 
-        // Clear previous QR markup and generate a fresh QR code for each pass
         document.querySelectorAll(".qr-box").forEach((box) => {
             box.innerHTML = "";
             if (typeof QRCode !== "undefined") {
@@ -547,13 +431,10 @@ roleDashboard.addEventListener("change", async (event) => {
 // Event Creation & Pass Verification Forms
 // ==========================================
 roleDashboard.addEventListener("submit", async (event) => {
-    // Handle publishing a new event as an organizer
     if (event.target.id === "create-event-form") {
         event.preventDefault();
         const session = getSession();
-        if (!session || session.role !== "organizer") {
-            return;
-        }
+        if (!session || session.role !== "organizer") return;
 
         const title = document.getElementById("event-title").value.trim();
         const venue = document.getElementById("event-venue").value.trim();
@@ -565,7 +446,6 @@ roleDashboard.addEventListener("submit", async (event) => {
             return;
         }
 
-        // Allow dates starting from 1 minute ago so forms filled near the current minute still pass
         if (new Date(date).getTime() < Date.now() - 60000) {
             statusMessage.textContent = "Please choose a current or future date and time.";
             return;
@@ -574,89 +454,57 @@ roleDashboard.addEventListener("submit", async (event) => {
         const imageFile = document.getElementById("event-image")?.files?.[0];
         const imageUrl = imageFile ? await compressImageFile(imageFile) : "";
 
-        const newEvent = {
-            id: "EVT-" + Date.now(),
-            organizerId: session.id,
-            organizerName: session.fullName,
-            title,
-            venue,
-            date,
-            capacity,
-            imageUrl
-        };
+        const res = await fetch("/api/events", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                organizerId: session.id,
+                organizerName: session.fullName,
+                title,
+                venue,
+                date,
+                capacity,
+                imageUrl
+            })
+        });
 
-        const savedServerEvent = await postEventToServer(newEvent);
-        const finalEvent = savedServerEvent && savedServerEvent.id ? savedServerEvent : newEvent;
-
-        const events = loadEvents();
-        events.push(finalEvent);
-        saveEvents(events);
+        if (!res.ok) {
+            statusMessage.textContent = "Failed to publish event to server.";
+            return;
+        }
 
         await renderRoleDashboard(session);
-        statusMessage.textContent = `Event "${title}" published.`;
+        statusMessage.textContent = `Event "${title}" published to server.`;
         return;
     }
 
-    // Handle verifying a pass code or QR payload and marking check-in
     if (event.target.id === "verify-pass-form") {
         event.preventDefault();
         const session = getSession();
         const verifyResult = document.getElementById("verify-result");
+        if (!session || session.role !== "organizer") return;
 
-        if (!session || session.role !== "organizer") {
-            return;
-        }
-
-        const selectedEventId = document.getElementById("verify-event-select").value;
+        const eventId = document.getElementById("verify-event-select").value;
         const rawInput = document.getElementById("verify-pass-input").value.trim();
 
-        if (!selectedEventId || !rawInput) {
+        if (!eventId || !rawInput) {
             verifyResult.textContent = "Select an event and enter a pass code or QR payload.";
             return;
         }
 
-        // Extract passCode from JSON QR payload if pasted, or treat rawInput as a plain passCode
-        let parsedCode = rawInput;
-        try {
-            const parsed = JSON.parse(rawInput);
-            if (parsed && parsed.passCode) {
-                parsedCode = parsed.passCode;
-                if (parsed.eventId && parsed.eventId !== selectedEventId) {
-                    verifyResult.textContent = "Invalid: This QR pass belongs to a different event.";
-                    return;
-                }
-            }
-        } catch {
-            // Plain passCode string entered directly
-        }
+        const res = await fetch("/api/passes/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ eventId, rawInput })
+        });
 
-        const passes = loadPasses();
-        const passIndex = passes.findIndex(
-            (p) =>
-                p.eventId === selectedEventId &&
-                (p.passCode === parsedCode || p.qrPayload === rawInput)
-        );
-
-        if (passIndex === -1) {
-            verifyResult.textContent = "Invalid pass: No matching pass found for this event.";
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            verifyResult.textContent = data.message || "Invalid pass.";
             return;
         }
 
-        const pass = passes[passIndex];
-        if (pass.checkedIn) {
-            verifyResult.textContent = `Already checked in: ${pass.studentName} (${pass.matric}) — Code: ${pass.passCode}`;
-            return;
-        }
-
-        passes[passIndex] = {
-            ...pass,
-            checkedIn: true,
-            checkedInAt: new Date().toISOString()
-        };
-        savePasses(passes);
-
-        // Save message before re-rendering so #verify-result keeps the feedback after DOM refresh
-        const msg = `Valid pass — Checked in ${pass.studentName} (${pass.matric}) for ${pass.eventTitle}.`;
+        const msg = data.message || "Pass checked in.";
         await renderRoleDashboard(session);
         document.getElementById("verify-result").textContent = msg;
         document.getElementById("verify-pass-input").value = "";
@@ -677,7 +525,6 @@ roleDashboard.addEventListener("click", async (event) => {
         return;
     }
 
-    // Copy a student's pass code to the clipboard with feedback
     const copyBtn = event.target.closest(".copy-code-btn");
     if (copyBtn) {
         const code = copyBtn.dataset.code || "";
@@ -689,72 +536,37 @@ roleDashboard.addEventListener("click", async (event) => {
     }
 
     const btn = event.target.closest(".claim-pass-btn");
-    if (!btn) {
-        return;
-    }
+    if (!btn) return;
 
     const session = getSession();
-    if (!session || session.role !== "student") {
-        return;
-    }
+    if (!session || session.role !== "student") return;
 
     const eventId = btn.dataset.eventId;
-    const events = loadEvents();
-    const targetEvent = events.find((ev) => ev.id === eventId);
-    if (!targetEvent) {
-        return;
-    }
-
-    const capacity = Number(targetEvent.capacity) || 0;
-    const passes = loadPasses();
-
-    // Prevent duplicate passes for the same student and event
-    const alreadyClaimed = passes.some(
-        (p) => p.eventId === eventId && p.studentId === session.id
-    );
-    if (alreadyClaimed) {
-        statusMessage.textContent = "You already have a pass for this event.";
-        return;
-    }
-
-    // Enforce event capacity limit
-    const eventPassCount = passes.filter((p) => p.eventId === eventId).length;
-    if (eventPassCount >= capacity) {
-        statusMessage.textContent = "This event has reached full capacity.";
-        return;
-    }
-
-    const passCode = `PASS-${String(targetEvent.id).slice(-4)}-${session.matric}`;
-    const qrPayload = JSON.stringify({
-        passCode,
-        eventId: targetEvent.id,
-        eventTitle: targetEvent.title,
-        studentId: session.id,
-        matric: session.matric
+    const res = await fetch("/api/passes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            eventId,
+            studentId: session.id,
+            studentName: session.fullName,
+            matric: session.matric
+        })
     });
 
-    passes.push({
-        id: "PRS-" + Date.now(),
-        passCode,
-        qrPayload,
-        eventId: targetEvent.id,
-        eventTitle: targetEvent.title,
-        studentId: session.id,
-        studentName: session.fullName,
-        matric: session.matric,
-        claimedAt: new Date().toISOString()
-    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        statusMessage.textContent = data.message || "Could not claim pass.";
+        return;
+    }
 
-    savePasses(passes);
     await renderRoleDashboard(session);
-    statusMessage.textContent = `Pass claimed for "${targetEvent.title}".`;
+    statusMessage.textContent = `Pass claimed for "${data.eventTitle}".`;
 });
 
 // ==========================================
 // Initial App Entrypoint
 // ==========================================
 async function renderSession() {
-    await syncStateFromServer();
     const session = getSession();
 
     if (session) {
