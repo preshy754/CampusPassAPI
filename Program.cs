@@ -76,6 +76,7 @@ class EventItem
     public string Venue { get; set; } = "";
     public string Date { get; set; } = "";
     public int Capacity { get; set; }
+    public string? ImageUrl { get; set; }
 }
 
 class PassItem
