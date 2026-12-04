@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <!-- Character encoding and responsive viewport setup -->
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Campus Event and QR Pass Portal</title>
+  <!-- External stylesheet for layout, cards, buttons, and status messages -->
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Main application shell -->
+  <main id="app">
+    <h1>Campus Event and QR Pass Portal</h1>
+    <!-- Global feedback banner for auth, event publishing, and pass claiming -->
+    <p id="status-message"></p>
+
+    <!-- Authentication container: shows Login by default and swaps with Create Account -->
+    <div id="auth-section">
+      <!-- Login form (visible initially) -->
+      <form id="login-form">
+        <h2>Login</h2>
+        <label>
+          Email or Matric Number
+          <input type="text" id="login-identifier" required />
+        </label>
+        <label>
+          Password
+          <input type="password" id="login-password" required />
+        </label>
+        <button type="submit">Log In</button>
+        <!-- Switch to Create Account form -->
+        <p class="auth-switch">
+          Don't have an account?
+          <button type="button" id="show-signup-btn" class="link-btn">Sign Up</button>
+        </p>
+      </form>
+
+      <!-- Sign-up form (hidden until Sign Up is clicked) -->
+      <form id="signup-form" hidden>
+        <h2>Create Account</h2>
+        <label>
+          Full Name
+          <input type="text" id="signup-name" required />
+        </label>
+        <label>
+          Matric Number or ID
+          <input type="text" id="signup-matric" required />
+        </label>
+        <label>
+          Email
+          <input type="email" id="signup-email" required />
+        </label>
+        <label>
+          Password
+          <input type="password" id="signup-password" required />
+        </label>
+        <label>
+          Role
+          <select id="signup-role">
+            <option value="student">Student</option>
+            <option value="organizer">Organizer</option>
+          </select>
+        </label>
+        <button type="submit">Sign Up</button>
+        <!-- Switch back to Login form -->
+        <p class="auth-switch">
+          Already have an account?
+          <button type="button" id="show-login-btn" class="link-btn">Log In</button>
+        </p>
+      </form>
+    </div>
+
+    <!-- Active session container: hidden while logged out, populated dynamically by app.js -->
+    <section id="session-section" hidden>
+      <p id="session-info"></p>
+      <!-- Role-specific dashboard rendered for either Organizer or Student -->
+      <div id="role-dashboard"></div>
+      <button type="button" id="logout-btn">Log Out</button>
+    </section>
+  </main>
+
+  <!-- Client-side QR generator for student passes -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <!-- Live camera QR scanner for organizer check-in -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+  <!-- Main application logic and localStorage persistence -->
+  <script src="app.js"></script>
+</body>
+</html>
