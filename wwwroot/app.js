@@ -4,6 +4,7 @@
 const SESSION_KEY = "activeCampusSession";
 let serverEvents = [];
 let serverPasses = [];
+let serverPosts = [];
 
 function getSession() {
     try {
@@ -51,6 +52,7 @@ async function fetchServerState() {
     const data = await res.json();
     serverEvents = Array.isArray(data.events) ? data.events : [];
     serverPasses = Array.isArray(data.passes) ? data.passes : [];
+    serverPosts = Array.isArray(data.posts) ? data.posts : [];
 }
 
 function escapeHtml(value) {
@@ -136,7 +138,14 @@ async function startQrScanner() {
         qrScannerInstance = new Html5Qrcode("qr-scanner-box");
         await qrScannerInstance.start(
             { facingMode: "environment" },
-            { fps: 10, qrbox: { width: 220, height: 220 } },
+            {
+                fps: 15,
+                qrbox: (viewfinderWidth, viewfinderHeight) => {
+                    const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
+                    const size = Math.max(180, Math.floor(minEdge * 0.72));
+                    return { width: size, height: size };
+                }
+            },
             async (decodedText) => {
                 const inputEl = document.getElementById("verify-pass-input");
                 const verifyFormEl = document.getElementById("verify-pass-form");
@@ -157,6 +166,119 @@ async function startQrScanner() {
                 "Unable to access camera. Allow camera permission or paste/type the pass code manually.";
         }
     }
+}
+
+// ==========================================
+// Shared Event Highlights & Comments Feed HTML
+// ==========================================
+function renderEventFeedSection(session, myEvents) {
+    const canPost = session.role === "organizer" && myEvents.length > 0;
+
+    return `
+      <section class="event-feed-section">
+        <h3>Event Highlights & Community Feed</h3>
+        <p class="feed-subtitle">See how campus events turned out and share your thoughts.</p>
+
+        ${canPost
+            ? `
+          <form id="create-feed-post-form" class="feed-composer">
+            <label>
+              Select Event to Recap
+              <select id="feed-event-select" required>
+                ${myEvents
+                .map(
+                    (ev) =>
+                        `<option value="${escapeHtml(ev.id)}">${escapeHtml(ev.title)}</option>`
+                )
+                .join("")}
+              </select>
+            </label>
+            <label>
+              How did the event go?
+              <textarea id="feed-caption" rows="3" placeholder="Share turnout, highlights, winners, or a shoutout..." required></textarea>
+            </label>
+            <label>
+              Highlight Photo (Optional)
+              <input type="file" id="feed-image" accept="image/*" />
+            </label>
+            <div id="feed-image-preview" class="image-preview hidden"></div>
+            <button type="submit">Post Recap</button>
+          </form>
+        `
+            : ""
+        }
+
+        <ul id="event-feed-list" class="feed-list">
+          ${serverPosts.length === 0
+            ? "<li>No event recaps posted yet.</li>"
+            : serverPosts
+                .map((post) => {
+                    const comments = Array.isArray(post.comments) ? post.comments : [];
+                    const isOwner = post.authorId === session.id;
+
+                    return `
+                  <li class="feed-post-card">
+                    <div class="feed-post-header">
+                      <div>
+                        <span class="feed-event-tag">${escapeHtml(post.eventTitle)}</span>
+                        <div class="feed-meta">
+                          Posted by <strong>${escapeHtml(post.authorName)}</strong> · ${formatEventDate(post.createdAt)}
+                        </div>
+                      </div>
+                      ${isOwner
+                            ? `<button type="button" class="delete-post-btn secondary-btn" data-post-id="${escapeHtml(post.id)}">Delete</button>`
+                            : ""
+                        }
+                    </div>
+
+                    ${post.caption
+                            ? `<p class="feed-caption">${escapeHtml(post.caption)}</p>`
+                            : ""
+                        }
+
+                    ${post.imageUrl
+                            ? `<div><img class="event-banner" src="${escapeHtml(post.imageUrl)}" alt="${escapeHtml(post.eventTitle)} highlight" /></div>`
+                            : ""
+                        }
+
+                    <div class="feed-comments-box">
+                      <h4>Comments (${comments.length})</h4>
+                      <ul class="feed-comments-list">
+                        ${comments.length === 0
+                            ? `<li class="feed-no-comments">No comments yet. Be the first to comment!</li>`
+                            : comments
+                                .map(
+                                    (c) => `
+                                <li class="feed-comment-item">
+                                  <strong>${escapeHtml(c.authorName)}</strong>
+                                  ${c.matric ? `<span class="feed-comment-matric">(${escapeHtml(c.matric)})</span>` : ""}
+                                  <span class="feed-comment-time">· ${formatEventDate(c.createdAt)}</span>
+                                  <div class="feed-comment-text">${escapeHtml(c.text)}</div>
+                                </li>
+                              `
+                                )
+                                .join("")
+                        }
+                      </ul>
+
+                      <form class="feed-comment-form" data-post-id="${escapeHtml(post.id)}">
+                        <input
+                          type="text"
+                          class="feed-comment-input"
+                          placeholder="Write a comment about this event..."
+                          required
+                        />
+                        <button type="submit">Comment</button>
+                      </form>
+                    </div>
+                  </li>
+                `;
+                })
+                .join("")
+        }
+        </ul>
+      </section>
+    `;
 }
 
 // ==========================================
@@ -301,6 +423,10 @@ async function renderRoleDashboard(session) {
                                 ? `<div>Checked-in attendees: ${attendeesText}</div>`
                                 : ""
                             }
+                      <div class="event-actions">
+                        <button type="button" class="edit-event-btn secondary-btn" data-event-id="${escapeHtml(ev.id)}">Edit</button>
+                        <button type="button" class="delete-event-btn secondary-btn" data-event-id="${escapeHtml(ev.id)}">Delete</button>
+                      </div>
                     </li>
                   `;
                     })
@@ -333,6 +459,8 @@ async function renderRoleDashboard(session) {
         <button type="submit">Verify & Check In</button>
       </form>
       <div id="verify-result"></div>
+
+      ${renderEventFeedSection(session, myEvents)}
     `;
     } else {
         const myPasses = serverPasses.filter((p) => p.studentId === session.id);
@@ -391,6 +519,8 @@ async function renderRoleDashboard(session) {
                     .join("")
             }
       </ul>
+
+      ${renderEventFeedSection(session, [])}
     `;
 
         document.querySelectorAll(".qr-box").forEach((box) => {
@@ -398,8 +528,11 @@ async function renderRoleDashboard(session) {
             if (typeof QRCode !== "undefined") {
                 new QRCode(box, {
                     text: box.dataset.qr,
-                    width: 128,
-                    height: 128
+                    width: 180,
+                    height: 180,
+                    colorDark: "#000000",
+                    colorLight: "#ffffff",
+                    correctLevel: QRCode.CorrectLevel.M
                 });
             }
         });
@@ -407,7 +540,7 @@ async function renderRoleDashboard(session) {
 }
 
 // ==========================================
-// Image Input Preview
+// Image Input Previews (Event Flyer & Feed Photo)
 // ==========================================
 roleDashboard.addEventListener("change", async (event) => {
     if (event.target && event.target.id === "event-image") {
@@ -424,11 +557,28 @@ roleDashboard.addEventListener("change", async (event) => {
         const compressed = await compressImageFile(file);
         preview.innerHTML = `<img src="${compressed}" alt="Event flyer preview" />`;
         preview.classList.remove("hidden");
+        return;
+    }
+
+    if (event.target && event.target.id === "feed-image") {
+        const preview = document.getElementById("feed-image-preview");
+        const file = event.target.files?.[0];
+        if (!preview) return;
+
+        if (!file) {
+            preview.innerHTML = "";
+            preview.classList.add("hidden");
+            return;
+        }
+
+        const compressed = await compressImageFile(file);
+        preview.innerHTML = `<img src="${compressed}" alt="Recap photo preview" />`;
+        preview.classList.remove("hidden");
     }
 });
 
 // ==========================================
-// Event Creation & Pass Verification Forms
+// Forms: Create Event, Verify Pass, Post Recap, Comment
 // ==========================================
 roleDashboard.addEventListener("submit", async (event) => {
     if (event.target.id === "create-event-form") {
@@ -510,10 +660,81 @@ roleDashboard.addEventListener("submit", async (event) => {
         document.getElementById("verify-pass-input").value = "";
         return;
     }
+
+    if (event.target.id === "create-feed-post-form") {
+        event.preventDefault();
+        const session = getSession();
+        if (!session) return;
+
+        const eventId = document.getElementById("feed-event-select").value;
+        const caption = document.getElementById("feed-caption").value.trim();
+        const imageFile = document.getElementById("feed-image")?.files?.[0];
+        const imageUrl = imageFile ? await compressImageFile(imageFile) : "";
+
+        if (!eventId || (!caption && !imageUrl)) {
+            statusMessage.textContent = "Select an event and write a recap or upload a photo.";
+            return;
+        }
+
+        const res = await fetch("/api/feed", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                eventId,
+                authorId: session.id,
+                authorName: session.fullName,
+                authorRole: session.role,
+                caption,
+                imageUrl
+            })
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            statusMessage.textContent = data.message || "Failed to publish recap post.";
+            return;
+        }
+
+        await renderRoleDashboard(session);
+        statusMessage.textContent = "Event recap posted to feed.";
+        return;
+    }
+
+    if (event.target.classList.contains("feed-comment-form")) {
+        event.preventDefault();
+        const session = getSession();
+        if (!session) return;
+
+        const postId = event.target.dataset.postId;
+        const input = event.target.querySelector(".feed-comment-input");
+        const text = input?.value.trim() || "";
+        if (!postId || !text) return;
+
+        const res = await fetch(`/api/feed/${encodeURIComponent(postId)}/comments`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                authorId: session.id,
+                authorName: session.fullName,
+                matric: session.matric,
+                authorRole: session.role,
+                text
+            })
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            statusMessage.textContent = data.message || "Failed to post comment.";
+            return;
+        }
+
+        await renderRoleDashboard(session);
+        statusMessage.textContent = "Comment added.";
+    }
 });
 
 // ==========================================
-// Scanner Toggle & Student Pass Claiming
+// Click Handlers: Scanner, Event Edit/Delete, Post Delete, Claim Pass
 // ==========================================
 roleDashboard.addEventListener("click", async (event) => {
     if (event.target.closest("#toggle-scanner-btn")) {
@@ -522,6 +743,98 @@ roleDashboard.addEventListener("click", async (event) => {
         } else {
             await startQrScanner();
         }
+        return;
+    }
+
+    const editBtn = event.target.closest(".edit-event-btn");
+    if (editBtn) {
+        const session = getSession();
+        if (!session || session.role !== "organizer") return;
+
+        const eventId = editBtn.dataset.eventId;
+        const ev = serverEvents.find((item) => item.id === eventId);
+        if (!ev) return;
+
+        const title = prompt("Event Title:", ev.title);
+        if (title === null) return;
+        const venue = prompt("Venue / Hall:", ev.venue);
+        if (venue === null) return;
+        const date = prompt("Date & Time (YYYY-MM-DDTHH:mm):", ev.date);
+        if (date === null) return;
+        const capacity = Number(prompt("Capacity:", String(ev.capacity)));
+
+        if (!title.trim() || !venue.trim() || !Number.isFinite(capacity) || capacity < 1) {
+            statusMessage.textContent = "Please enter valid title, venue, and capacity.";
+            return;
+        }
+
+        const res = await fetch(`/api/events/${encodeURIComponent(eventId)}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                title: title.trim(),
+                venue: venue.trim(),
+                date: date.trim() || ev.date,
+                capacity,
+                imageUrl: null
+            })
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            statusMessage.textContent = data.message || "Failed to update event.";
+            return;
+        }
+
+        await renderRoleDashboard(session);
+        statusMessage.textContent = `Updated "${data.title || title.trim()}".`;
+        return;
+    }
+
+    const deleteBtn = event.target.closest(".delete-event-btn");
+    if (deleteBtn) {
+        const session = getSession();
+        if (!session || session.role !== "organizer") return;
+
+        const eventId = deleteBtn.dataset.eventId;
+        if (!confirm("Delete this event and all claimed passes for it?")) return;
+
+        const res = await fetch(`/api/events/${encodeURIComponent(eventId)}`, {
+            method: "DELETE"
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            statusMessage.textContent = data.message || "Failed to delete event.";
+            return;
+        }
+
+        await renderRoleDashboard(session);
+        statusMessage.textContent = "Event deleted.";
+        return;
+    }
+
+    const deletePostBtn = event.target.closest(".delete-post-btn");
+    if (deletePostBtn) {
+        const session = getSession();
+        if (!session) return;
+
+        const postId = deletePostBtn.dataset.postId;
+        if (!confirm("Delete this recap post?")) return;
+
+        const res = await fetch(
+            `/api/feed/${encodeURIComponent(postId)}?authorId=${encodeURIComponent(session.id)}`,
+            { method: "DELETE" }
+        );
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            statusMessage.textContent = data.message || "Failed to delete post.";
+            return;
+        }
+
+        await renderRoleDashboard(session);
+        statusMessage.textContent = "Recap post deleted.";
         return;
     }
 

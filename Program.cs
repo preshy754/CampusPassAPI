@@ -90,11 +90,11 @@ void SaveStore(PortalStore store)
     }
 }
 
-// Get all shared events and passes from the server
+// Get all shared events, passes, and event recap posts from the server
 app.MapGet("/api/state", () =>
 {
     var store = LoadStore();
-    return Results.Ok(new { store.Events, store.Passes });
+    return Results.Ok(new { store.Events, store.Passes, store.Posts });
 });
 
 // Sign up a new user on the server
@@ -171,6 +171,131 @@ app.MapPost("/api/events", (EventItem newEvent) =>
     store.Events.Add(newEvent);
     SaveStore(store);
     return Results.Ok(newEvent);
+});
+
+// Edit an existing event
+app.MapPut("/api/events/{id}", (string id, EventEditRequest req) =>
+{
+    var title = (req.Title ?? "").Trim();
+    var venue = (req.Venue ?? "").Trim();
+    var date = (req.Date ?? "").Trim();
+
+    if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(venue) || req.Capacity < 1)
+        return Results.BadRequest(new { message = "Please provide a valid title, venue, and capacity." });
+
+    var store = LoadStore();
+    var ev = store.Events.FirstOrDefault(e => e.Id == id);
+    if (ev is null)
+        return Results.NotFound(new { message = "Event not found." });
+
+    ev.Title = title;
+    ev.Venue = venue;
+    ev.Date = string.IsNullOrWhiteSpace(date) ? ev.Date : date;
+    ev.Capacity = req.Capacity;
+    if (!string.IsNullOrWhiteSpace(req.ImageUrl))
+        ev.ImageUrl = req.ImageUrl;
+
+    foreach (var pass in store.Passes.Where(p => p.EventId == id))
+    {
+        pass.EventTitle = ev.Title;
+    }
+
+    foreach (var post in store.Posts.Where(p => p.EventId == id))
+    {
+        post.EventTitle = ev.Title;
+    }
+
+    SaveStore(store);
+    return Results.Ok(ev);
+});
+
+// Delete an event and its passes
+app.MapDelete("/api/events/{id}", (string id) =>
+{
+    var store = LoadStore();
+    var removed = store.Events.RemoveAll(e => e.Id == id);
+    if (removed == 0)
+        return Results.NotFound(new { message = "Event not found." });
+
+    store.Passes.RemoveAll(p => p.EventId == id);
+    store.Posts.RemoveAll(p => p.EventId == id);
+    SaveStore(store);
+    return Results.Ok(new { deleted = true });
+});
+
+// Publish an event recap post to the feed
+app.MapPost("/api/feed", (CreateFeedPostRequest req) =>
+{
+    var caption = (req.Caption ?? "").Trim();
+    if (string.IsNullOrWhiteSpace(caption) && string.IsNullOrWhiteSpace(req.ImageUrl))
+        return Results.BadRequest(new { message = "Write a recap message or attach a photo." });
+
+    var store = LoadStore();
+    var ev = store.Events.FirstOrDefault(e => e.Id == req.EventId);
+    if (ev is null)
+        return Results.NotFound(new { message = "Selected event was not found." });
+
+    var post = new FeedPost
+    {
+        Id = $"PST-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}",
+        EventId = ev.Id,
+        EventTitle = ev.Title,
+        AuthorId = req.AuthorId,
+        AuthorName = (req.AuthorName ?? "Organizer").Trim(),
+        AuthorRole = (req.AuthorRole ?? "organizer").Trim(),
+        Caption = caption,
+        ImageUrl = string.IsNullOrWhiteSpace(req.ImageUrl) ? null : req.ImageUrl,
+        CreatedAt = DateTime.UtcNow.ToString("O"),
+        Comments = []
+    };
+
+    store.Posts.Insert(0, post);
+    SaveStore(store);
+    return Results.Ok(post);
+});
+
+// Delete a feed post (author only)
+app.MapDelete("/api/feed/{postId}", (string postId, string? authorId) =>
+{
+    var store = LoadStore();
+    var post = store.Posts.FirstOrDefault(p => p.Id == postId);
+    if (post is null)
+        return Results.NotFound(new { message = "Post not found." });
+
+    if (!string.IsNullOrWhiteSpace(authorId) && post.AuthorId != authorId)
+        return Results.BadRequest(new { message = "You can only delete your own posts." });
+
+    store.Posts.Remove(post);
+    SaveStore(store);
+    return Results.Ok(new { deleted = true });
+});
+
+// Add a comment to a feed post
+app.MapPost("/api/feed/{postId}/comments", (string postId, CreateFeedCommentRequest req) =>
+{
+    var text = (req.Text ?? "").Trim();
+    if (string.IsNullOrWhiteSpace(text))
+        return Results.BadRequest(new { message = "Comment cannot be empty." });
+
+    var store = LoadStore();
+    var post = store.Posts.FirstOrDefault(p => p.Id == postId);
+    if (post is null)
+        return Results.NotFound(new { message = "Post not found." });
+
+    var comment = new FeedComment
+    {
+        Id = $"CMT-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}",
+        AuthorId = req.AuthorId,
+        AuthorName = (req.AuthorName ?? "Student").Trim(),
+        Matric = (req.Matric ?? "").Trim(),
+        AuthorRole = (req.AuthorRole ?? "student").Trim(),
+        Text = text,
+        CreatedAt = DateTime.UtcNow.ToString("O")
+    };
+
+    post.Comments.Add(comment);
+    SaveStore(store);
+    return Results.Ok(comment);
 });
 
 // Claim a pass on the server
@@ -268,12 +393,16 @@ record SignupRequest(string FullName, string Matric, string Email, string Passwo
 record LoginRequest(string Identifier, string Password);
 record ClaimPassRequest(string EventId, string StudentId, string StudentName, string Matric);
 record VerifyPassRequest(string EventId, string RawInput);
+record EventEditRequest(string Title, string Venue, string Date, int Capacity, string? ImageUrl);
+record CreateFeedPostRequest(string EventId, string AuthorId, string AuthorName, string AuthorRole, string Caption, string? ImageUrl);
+record CreateFeedCommentRequest(string AuthorId, string AuthorName, string Matric, string AuthorRole, string Text);
 
 class PortalStore
 {
     public List<UserItem> Users { get; set; } = [];
     public List<EventItem> Events { get; set; } = [];
     public List<PassItem> Passes { get; set; } = [];
+    public List<FeedPost> Posts { get; set; } = [];
 }
 
 class UserItem
@@ -311,4 +440,29 @@ class PassItem
     public string ClaimedAt { get; set; } = "";
     public bool CheckedIn { get; set; }
     public string? CheckedInAt { get; set; }
+}
+
+class FeedPost
+{
+    public string Id { get; set; } = "";
+    public string EventId { get; set; } = "";
+    public string EventTitle { get; set; } = "";
+    public string AuthorId { get; set; } = "";
+    public string AuthorName { get; set; } = "";
+    public string AuthorRole { get; set; } = "organizer";
+    public string Caption { get; set; } = "";
+    public string? ImageUrl { get; set; }
+    public string CreatedAt { get; set; } = "";
+    public List<FeedComment> Comments { get; set; } = [];
+}
+
+class FeedComment
+{
+    public string Id { get; set; } = "";
+    public string AuthorId { get; set; } = "";
+    public string AuthorName { get; set; } = "";
+    public string Matric { get; set; } = "";
+    public string AuthorRole { get; set; } = "student";
+    public string Text { get; set; } = "";
+    public string CreatedAt { get; set; } = "";
 }
